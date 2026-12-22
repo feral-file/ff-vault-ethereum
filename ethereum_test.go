@@ -2,6 +2,7 @@ package ethereum
 
 import (
 	"context"
+	"crypto/sha512"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -331,4 +332,14 @@ func TestSignABIParametersWithMismatchedType(t *testing.T) {
 		1,
 	)
 	assert.Equal(t, errors.New("can't parse value not in type string"), err)
+}
+
+// About one seed in 130 derives a different address under strict BIP-32, because
+// a parent key starts with a zero byte. This library has always used the older
+// rule for those seeds. Changing it would move existing wallets to new addresses.
+func TestAccountOfSeedWithLeadingZeroKey(t *testing.T) {
+	seed := sha512.Sum512([]byte("seed-243"))
+	w, err := NewWallet(seed[:], "testnet", "http://127.0.0.1:7545")
+	assert.NoError(t, err)
+	assert.Equal(t, "0x67ec74979C9da3BA43d517153C9e1E5f8A23913e", w.Account())
 }
