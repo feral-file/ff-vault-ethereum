@@ -2,6 +2,7 @@ package ethereum
 
 import (
 	"context"
+	"crypto/sha512"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/common/hexutil"
 	"github.com/ethereum/go-ethereum/core/types"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -170,4 +172,36 @@ func TestSendRejectsInvalidAddress(t *testing.T) {
 		assert.Error(t, err, to)
 	}
 	assert.Empty(t, node.raw)
+}
+
+// The digest function must describe exactly what SignABIParameters signs.
+func TestEIP191ABIDigestMatchesSignature(t *testing.T) {
+	w, err := NewWalletFromMnemonic(TestAccountMnemonic, "testnet", "http://127.0.0.1:7545")
+	require.NoError(t, err)
+
+	typs := []interface{}{"address", "uint256", map[string]interface{}{"slice": "uint16"}}
+	values := []interface{}{"0xa704aa575172f84d917ccaf5ec775da8227ea6c3", "2", []interface{}{"1", "65535"}}
+
+	digest, err := EIP191ABIDigest(typs, values)
+	require.NoError(t, err)
+	r, s, v, err := w.SignABIParameters(context.Background(), typs, values...)
+	require.NoError(t, err)
+
+	sig := append(hexutil.MustDecode(r), hexutil.MustDecode(s)...)
+	sig = append(sig, hexutil.MustDecode(v)[0]-27)
+	pub, err := crypto.SigToPub(digest, sig)
+	require.NoError(t, err)
+	assert.Equal(t, w.Account(), crypto.PubkeyToAddress(*pub).Hex())
+
+	_, err = EIP191ABIDigest([]interface{}{"address"}, []interface{}{"not-an-address"})
+	assert.Error(t, err)
+}
+
+// The environment must not be able to move a wallet to another address.
+func TestAccountIgnoresHDWalletFixEnv(t *testing.T) {
+	t.Setenv("GO_ETHEREUM_HDWALLET_FIX_ISSUE_179", "1")
+	seed := sha512.Sum512([]byte("seed-243"))
+	w, err := NewWallet(seed[:], "testnet", "http://127.0.0.1:7545")
+	require.NoError(t, err)
+	assert.Equal(t, "0x67ec74979C9da3BA43d517153C9e1E5f8A23913e", w.Account())
 }
