@@ -213,6 +213,9 @@ func (w *Wallet) TransferETH(ctx context.Context, to string, amount string, cust
 		return "", fmt.Errorf("can not set amount")
 	}
 	fromAddress := account.Address
+	if !common.IsHexAddress(to) {
+		return "", errors.New("invalid to address")
+	}
 	toAddress := common.HexToAddress(to)
 
 	var gasPrice *big.Int
@@ -237,7 +240,7 @@ func (w *Wallet) TransferETH(ctx context.Context, to string, amount string, cust
 
 	tx := types.NewTransaction(nonce, toAddress, value, egl, gasPrice, nil)
 
-	signedTx, err := w.wallet.SignTx(account, tx, nil)
+	signedTx, err := w.wallet.SignTx(account, tx, w.chainID)
 	if err != nil {
 		return "", err
 	}
@@ -304,6 +307,9 @@ func (w *Wallet) SendTransaction(
 		dataBytes = bytes
 	}
 
+	if !common.IsHexAddress(to) {
+		return "", errors.New("invalid to address")
+	}
 	toAddress := common.HexToAddress(to)
 	estimatedGas, err := w.rpcClient.EstimateGas(ctx, ethereum.CallMsg{
 		From:  account.Address,
@@ -317,7 +323,7 @@ func (w *Wallet) SendTransaction(
 
 	tx := types.NewTransaction(nonce, toAddress, value, estimatedGas, gasPrice, dataBytes)
 
-	signedTx, err := w.wallet.SignTx(account, tx, nil)
+	signedTx, err := w.wallet.SignTx(account, tx, w.chainID)
 	if err != nil {
 		return "", err
 	}
@@ -376,7 +382,7 @@ func (w *Wallet) GetERC20Allowance(ctx context.Context, tokenAddr, spenderAddr s
 
 // ApproveERC20Token performs approval ERC20 token for spender address
 func (w *Wallet) ApproveERC20Token(ctx context.Context, tokenAddr, spender, amount string, customizeGasPriceInWei *int64, customizedNonce *uint64) (*types.Transaction, error) {
-	if spender == "" || amount == "" {
+	if !common.IsHexAddress(spender) || amount == "" {
 		return nil, errors.New("invalid parameter")
 	}
 
@@ -477,6 +483,9 @@ func (w *Wallet) TransferBatchToken(ctx context.Context, contractAddress string,
 	for _, v := range param.Recipients {
 		if v.Amount == 0 || v.Address == "" {
 			return nil, errors.New("empty amount or empty address parameter")
+		}
+		if !common.IsHexAddress(v.Address) {
+			return nil, errors.New("invalid recipient address")
 		}
 		tokenHolderParams = append(tokenHolderParams, common.HexToAddress(v.Address))
 		amountParams = append(amountParams, big.NewInt(int64(v.Amount)))
