@@ -20,7 +20,6 @@ import (
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/ethereum/go-ethereum/signer/core/apitypes"
 	hdwallet "github.com/miguelmota/go-ethereum-hdwallet"
-	"golang.org/x/crypto/sha3"
 )
 
 const DefaultDerivationPath = "m/44'/60'/0'/0/0"
@@ -43,6 +42,7 @@ func NewWallet(seed []byte, network, rpcURL string) (*Wallet, error) {
 	if err != nil {
 		return nil, err
 	}
+	wallet.SetFixIssue172(false)
 
 	path := hdwallet.MustParseDerivationPath(DefaultDerivationPath)
 	account, err := wallet.Derive(path, true)
@@ -74,6 +74,7 @@ func NewWalletFromMnemonic(words, network, rpcURL string) (*Wallet, error) {
 	if err != nil {
 		return nil, err
 	}
+	wallet.SetFixIssue172(false)
 
 	path := hdwallet.MustParseDerivationPath(DefaultDerivationPath)
 	account, err := wallet.Derive(path, true)
@@ -104,11 +105,13 @@ func (w *Wallet) Account() string {
 	return w.account.Address.Hex()
 }
 
-// SignABIParameters sign packed function parameters and returns (r|v|s) in forms of hex string
-func (w *Wallet) SignABIParameters(ctx context.Context, types []interface{}, arguments ...interface{}) (string, string, string, error) {
-	abiTypes, abiTypesArguments, parsedValue, err := parseABIParams(types, arguments)
+// EIP191ABIDigest returns the digest SignABIParameters signs: the values are
+// ABI-encoded as the given types and hashed, and that hash is hashed again as
+// an EIP-191 personal message. Use it to check what a signature covers.
+func EIP191ABIDigest(types []interface{}, values []interface{}) ([]byte, error) {
+	abiTypes, abiTypesArguments, parsedValue, err := parseABIParams(types, values)
 	if err != nil {
-		return "", "", "", err
+		return nil, err
 	}
 
 	args := abi.Arguments{}
@@ -120,7 +123,7 @@ func (w *Wallet) SignABIParameters(ctx context.Context, types []interface{}, arg
 		}
 		ty, err := abi.NewType(t, "", am)
 		if err != nil {
-			return "", "", "", err
+			return nil, err
 		}
 
 		args = append(args, abi.Argument{Type: ty})
@@ -128,18 +131,19 @@ func (w *Wallet) SignABIParameters(ctx context.Context, types []interface{}, arg
 
 	argBytes, err := args.Pack(parsedValue...)
 	if err != nil {
-		return "", "", "", err
+		return nil, err
 	}
 
-	h := sha3.NewLegacyKeccak256()
-	h.Write(argBytes)
-	hash := h.Sum(nil)
+	hash := crypto.Keccak256(argBytes)
+	return crypto.Keccak256([]byte("\x19Ethereum Signed Message:\n32"), hash), nil
+}
 
-	validationMessage := append([]byte("\x19Ethereum Signed Message:\n32"), hash...)
-
-	h2 := sha3.NewLegacyKeccak256()
-	h2.Write(validationMessage)
-	hash2 := h2.Sum(nil)
+// SignABIParameters sign packed function parameters and returns (r|v|s) in forms of hex string
+func (w *Wallet) SignABIParameters(ctx context.Context, types []interface{}, arguments ...interface{}) (string, string, string, error) {
+	hash2, err := EIP191ABIDigest(types, arguments)
+	if err != nil {
+		return "", "", "", err
+	}
 
 	privateKey, err := w.wallet.PrivateKey(w.account)
 	if err != nil {
@@ -213,6 +217,9 @@ func (w *Wallet) TransferETH(ctx context.Context, to string, amount string, cust
 		return "", fmt.Errorf("can not set amount")
 	}
 	fromAddress := account.Address
+	if !common.IsHexAddress(to) {
+		return "", errors.New("invalid to address")
+	}
 	toAddress := common.HexToAddress(to)
 
 	var gasPrice *big.Int
@@ -237,7 +244,7 @@ func (w *Wallet) TransferETH(ctx context.Context, to string, amount string, cust
 
 	tx := types.NewTransaction(nonce, toAddress, value, egl, gasPrice, nil)
 
-	signedTx, err := w.wallet.SignTx(account, tx, nil)
+	signedTx, err := w.wallet.SignTx(account, tx, w.chainID)
 	if err != nil {
 		return "", err
 	}
@@ -304,6 +311,9 @@ func (w *Wallet) SendTransaction(
 		dataBytes = bytes
 	}
 
+	if !common.IsHexAddress(to) {
+		return "", errors.New("invalid to address")
+	}
 	toAddress := common.HexToAddress(to)
 	estimatedGas, err := w.rpcClient.EstimateGas(ctx, ethereum.CallMsg{
 		From:  account.Address,
@@ -317,7 +327,7 @@ func (w *Wallet) SendTransaction(
 
 	tx := types.NewTransaction(nonce, toAddress, value, estimatedGas, gasPrice, dataBytes)
 
-	signedTx, err := w.wallet.SignTx(account, tx, nil)
+	signedTx, err := w.wallet.SignTx(account, tx, w.chainID)
 	if err != nil {
 		return "", err
 	}
@@ -376,7 +386,7 @@ func (w *Wallet) GetERC20Allowance(ctx context.Context, tokenAddr, spenderAddr s
 
 // ApproveERC20Token performs approval ERC20 token for spender address
 func (w *Wallet) ApproveERC20Token(ctx context.Context, tokenAddr, spender, amount string, customizeGasPriceInWei *int64, customizedNonce *uint64) (*types.Transaction, error) {
-	if spender == "" || amount == "" {
+	if !common.IsHexAddress(spender) || amount == "" {
 		return nil, errors.New("invalid parameter")
 	}
 
@@ -477,6 +487,9 @@ func (w *Wallet) TransferBatchToken(ctx context.Context, contractAddress string,
 	for _, v := range param.Recipients {
 		if v.Amount == 0 || v.Address == "" {
 			return nil, errors.New("empty amount or empty address parameter")
+		}
+		if !common.IsHexAddress(v.Address) {
+			return nil, errors.New("invalid recipient address")
 		}
 		tokenHolderParams = append(tokenHolderParams, common.HexToAddress(v.Address))
 		amountParams = append(amountParams, big.NewInt(int64(v.Amount)))

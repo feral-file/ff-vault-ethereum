@@ -3,8 +3,10 @@ package ethereum
 import (
 	"encoding/hex"
 	"errors"
+	"go/token"
 	"math/big"
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/ethereum/go-ethereum/accounts/abi"
@@ -20,6 +22,9 @@ func parseABIParams(types []interface{}, values []interface{}) ([]string, []*[]a
 	abiTypesResult := make([]string, len(types))
 	abiTypesArgumentsResult := make([]*[]abi.ArgumentMarshaling, len(types))
 	parseValueResult := make([]interface{}, len(values))
+	if len(types) != len(values) {
+		return nil, nil, nil, errors.New("types and values differ in length")
+	}
 	for i, ty := range types {
 		switch typ := ty.(type) {
 		case string:
@@ -31,6 +36,10 @@ func parseABIParams(types []interface{}, values []interface{}) ([]string, []*[]a
 			}
 			parseValueResult[i] = pv
 		case map[string]interface{}:
+			// A definition names exactly one of "tuple" or "slice".
+			if len(typ) != 1 {
+				return nil, nil, nil, errors.New("not supported definition struct")
+			}
 			for structName, spt := range typ {
 				switch structName {
 				case "tuple":
@@ -63,6 +72,7 @@ func parseABIParams(types []interface{}, values []interface{}) ([]string, []*[]a
 					sf := make([]reflect.StructField, len(keyOrder))
 					// create dynamic struct values
 					sv := make([]reflect.Value, len(keyOrder))
+					seenKeys := make(map[string]bool, len(keyOrder))
 
 					for j, key := range keyOrder {
 						if _, ok := key.(string); !ok {
@@ -77,6 +87,12 @@ func parseABIParams(types []interface{}, values []interface{}) ([]string, []*[]a
 
 						abiType := abiTypes[0]
 						titleKey := strings.Title(stringKey)
+						// The key becomes a struct field name, and reflect.StructOf
+						// panics on a name that is repeated or not an exported identifier.
+						if seenKeys[titleKey] || !token.IsIdentifier(titleKey) || !token.IsExported(titleKey) {
+							return nil, nil, nil, errors.New("invalid or duplicated tuple key")
+						}
+						seenKeys[titleKey] = true
 
 						// assign tuple arguments
 						if abiTypesArguments[0] == nil {
@@ -116,6 +132,10 @@ func parseABIParams(types []interface{}, values []interface{}) ([]string, []*[]a
 						return nil, nil, nil, errors.New("failed to parse slice arguments")
 					}
 					targetValues := values[i].([]interface{})
+					// The element type is taken from the first value.
+					if len(targetValues) == 0 {
+						return nil, nil, nil, errors.New("empty slice is not supported")
+					}
 
 					var abiTypes []string
 					var abiTypesArguments []*[]abi.ArgumentMarshaling
@@ -163,11 +183,21 @@ func parseABIValue(abiType string, value interface{}) (interface{}, error) {
 	var valuesResult interface{}
 	switch abiType {
 	case "address":
+		// HexToAddress turns anything that is not an address into a wrong
+		// one (the zero address, or the last 20 bytes) instead of failing.
+		if !common.IsHexAddress(stringValue) {
+			return nil, errors.New("invalid address")
+		}
 		valuesResult = common.HexToAddress(stringValue)
 	case "uint256", "uint128", "uint64", "uint32", "uint16", "uint8":
 		n, ok := big.NewInt(0).SetString(stringValue, 0)
 		if !ok {
 			return nil, errors.New("fail to parse uint number from hex")
+		}
+		// Reject what the type cannot hold; converting would sign another number.
+		bits, _ := strconv.Atoi(strings.TrimPrefix(abiType, "uint"))
+		if n.Sign() < 0 || n.BitLen() > bits {
+			return nil, errors.New("uint number out of range")
 		}
 		switch abiType {
 		case "uint64":
